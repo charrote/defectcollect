@@ -90,6 +90,10 @@ app.include_router(core_router)
 from api.stats_v1 import router as stats_router
 app.include_router(stats_router)
 
+# --- 记录筛选与聚合统计路由 (任务 2.5, 2.6) ---
+from api.records_v1 import router as records_v1_router
+app.include_router(records_v1_router)
+
 # --- 广播逻辑 Hook ---
 # 注意：为了让 core_v1 中的记录插入能触发广播，
 # 我们可以重写/装饰核心录入接口，或者通过中间件处理。

@@ -38,31 +38,21 @@ export const createStation = (data) => api.post('/stations', data)
 export const updateStation = (id, data) => api.put(`/stations/${id}`, data)
 export const deleteStation = (id) => api.delete(`/stations/${id}`)
 
-// 记录 API
-export const getRecords = (params) => api.get('/records', { params })
+// 记录 API - 筛选与列表
+export const getRecords = (params) => api.get('/records/list', { params })
 export const getStats = (sessionId) => api.get(`/records/stats/${sessionId}`)
+export const exportRecords = (params) => api.get('/records/export', { params, responseType: 'blob' })
+
+// 聚合统计 API
+export const getSummaryStats = (params) => api.get('/stats/summary', { params })
+export const getStatsByStation = (params) => api.get('/stats/by_station', { params })
+export const getStatsByShift = (params) => api.get('/stats/by_shift', { params })
+export const getStatsByDefectType = (params) => api.get('/stats/by_defect_type', { params })
+export const getTrends = (params) => api.get('/stats/trends', { params })
 
 // 认证 API
 export const login = (data) => api.post('/auth/login', data)
 export const logout = () => api.post('/auth/logout')
-
-// 产品型号 API
-export const getProductModels = () => api.get('/product-models')
-export const createProductModel = (data) => api.post('/product-models', data)
-export const updateProductModel = (id, data) => api.put(`/product-models/${id}`, data)
-export const deleteProductModel = (id) => api.delete(`/product-models/${id}`)
-
-// 工艺卡片 API
-export const getCrafts = () => api.get('/crafts')
-export const createCraft = (data) => api.post('/crafts', data)
-export const updateCraft = (id, data) => api.put(`/crafts/${id}`, data)
-export const deleteCraft = (id) => api.delete(`/crafts/${id}`)
-
-// 设备管理 API
-export const getEquipment = () => api.get('/equipment')
-export const createEquipment = (data) => api.post('/equipment', data)
-export const updateEquipment = (id, data) => api.put(`/equipment/${id}`, data)
-export const deleteEquipment = (id) => api.delete(`/equipment/${id}`)
 
 // 用户管理 API
 export const getUsers = () => api.get('/users')

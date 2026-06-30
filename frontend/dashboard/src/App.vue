@@ -2,15 +2,15 @@
   <div class="dashboard-container">
     <!-- 顶部标题栏 -->
     <header class="header">
-      <h1 class="title">检测采集数字化系统 - 实时监控大屏</h1>
+      <h1 class="title">MLCC 外观检数字化系统 - 实时监控大屏</h1>
       <div class="datetime">{{ currentTime }}</div>
     </header>
 
     <!-- 核心 KPI 区域 -->
     <section class="kpi-section">
-      <div class="kpi-card" :class="{ 'yield-warn': yieldRate < 95 }">
+      <div class="kpi-card">
         <div class="kpi-value">{{ total }}</div>
-        <div class="kpi-label">总检数</div>
+        <div class="kpi-label">今日总检</div>
       </div>
       <div class="kpi-card kpi-ok">
         <div class="kpi-value">{{ ok }}</div>
@@ -28,13 +28,15 @@
 
     <!-- 图表区域 -->
     <section class="chart-section">
+      <!-- 左侧：帕累托图 -->
       <div class="chart-card">
-        <h3 class="chart-title">良率趋势</h3>
-        <div ref="yieldChart" class="chart-box" style="height: 300px;"></div>
+        <h3 class="chart-title">不良帕累托图 (Pareto)</h3>
+        <div ref="paretoChart" class="chart-box"></div>
       </div>
+      <!-- 右侧：实时趋势图 -->
       <div class="chart-card">
-        <h3 class="chart-title">不良类型分布</h3>
-        <div ref="paretoChart" class="chart-box" style="height: 300px;"></div>
+        <h3 class="chart-title">实时良率趋势</h3>
+        <div ref="trendChart" class="chart-box"></div>
       </div>
     </section>
 
@@ -43,12 +45,13 @@
       <div class="scroll-title">实时流水</div>
       <div class="scroll-content" ref="scrollBox">
         <div class="scroll-item" v-for="(item, index) in scrollList" :key="index">
-          <span class="time">{{ item.time }}</span>
-          <span class="operator">{{ item.operator }}</span>
+          <span class="time">[{{ item.time }}]</span>
           <span class="station">{{ item.station }}</span>
-          <span class="result" :class="item.result === 'OK' ? 'ok' : 'ng'">{{ item.result }}</span>
-          <span class="batch">{{ item.batch }}</span>
-          <span class="defect" v-if="item.result === 'NG'">{{ item.defect }}</span>
+          <span class="operator">{{ item.operator }}</span>
+          <span class="result" :class="item.result === 'OK' ? 'ok' : 'ng'">
+            {{ item.result }}
+            <span v-if="item.result === 'NG'">{{ item.defect }}</span>
+          </span>
         </div>
       </div>
     </section>
@@ -59,20 +62,28 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 
+// KPI 数据
 const total = ref(0)
 const ok = ref(0)
 const ng = ref(0)
 const yieldRate = ref(100)
 const currentTime = ref('')
 
-const yieldChart = ref(null)
+// 图表实例
 const paretoChart = ref(null)
-const scrollBox = ref(null)
+const trendChart = ref(null)
+let paretoInstance = null
+let trendInstance = null
 
+// 滚动数据
 const scrollList = ref([])
 
+// WebSocket 连接
+let ws = null
+
 // 定时更新
-let timer = null
+let statsTimer = null
+let trendTimer = null
 
 // 更新时钟
 const updateClock = () => {
@@ -86,7 +97,7 @@ const updateClock = () => {
 // 获取统计数据
 const fetchStats = async () => {
   try {
-    const res = await fetch('/api/v1/records/stats/1')
+    const res = await fetch('/api/v1/stats/summary')
     const data = await res.json()
     total.value = data.total
     ok.value = data.ok
@@ -97,13 +108,189 @@ const fetchStats = async () => {
   }
 }
 
-// 初始化良率趋势图
-const initYieldChart = () => {
-  const chart = echarts.init(yieldChart.value)
+// 获取帕累托图数据
+const fetchParetoData = async () => {
+  try {
+    const res = await fetch('/api/v1/stats/by_defect_type')
+    const data = await res.json()
+    if (data.length === 0) return
+
+    // 按数量降序
+    const sorted = [...data].sort((a, b) => b.count - a.count)
+    const codes = sorted.map(d => d.code)
+    const names = sorted.map(d => d.name)
+    const counts = sorted.map(d => d.count)
+
+    // 计算累积百分比
+    const totalDefects = counts.reduce((a, b) => a + b, 0)
+    let cumulative = 0
+    const cumulativePercent = counts.map(c => {
+      cumulative += c
+      return Math.round((cumulative / totalDefects) * 100)
+    })
+
+    // 绘制帕累托图
+    if (paretoInstance) {
+      paretoInstance.setOption({
+        xAxis: { data: names },
+        series: [
+          { data: counts },
+          {
+            name: '累积百分比',
+            type: 'line',
+            yAxisIndex: 1,
+            data: cumulativePercent,
+            lineStyle: { color: '#F1C40F', width: 2 },
+            itemStyle: { color: '#F1C40F' },
+            symbol: 'circle',
+            symbolSize: 8
+          }
+        ],
+        yAxis: [
+          { name: '不良数', axisLabel: { color: '#aaa' } },
+          { name: '累积%', axisLabel: { formatter: '{value}%' } }
+        ]
+      })
+    }
+
+    // 绘制 80% 帕累托线
+    const pareto80Line = cumulativePercent.findIndex(p => p >= 80)
+    if (pareto80Line >= 0 && paretoInstance) {
+      const xIndex = pareto80Line
+      paretoInstance.setOption({
+        visualMap: {
+          show: false,
+          pieces: [{
+            gt: xIndex - 1,
+            lt: xIndex + 1,
+            color: '#E74C3C'
+          }]
+        },
+        markLine: {
+          data: [
+            { xAxis: xIndex, label: { formatter: '80% 线', color: '#E74C3C' } }
+          ]
+        }
+      })
+    }
+  } catch (err) {
+    console.error('Failed to fetch Pareto data:', err)
+  }
+}
+
+// 获取趋势图数据
+const fetchTrendData = async () => {
+  try {
+    // 获取今天的小时粒度趋势
+    const today = new Date().toISOString().slice(0, 10)
+    const res = await fetch(`/api/v1/stats/trends?start_date=${today}&interval=hour`)
+    const data = await res.json()
+    if (data.length === 0) return
+
+    // 按时间排序
+    const sorted = [...data].sort((a, b) => a.time.localeCompare(b.time))
+    const times = sorted.map(d => d.time.slice(11, 16)) // HH:mm
+    const yields = sorted.map(d => d.yield_rate)
+
+    // 绘制趋势图
+    if (trendInstance) {
+      trendInstance.setOption({
+        xAxis: { data: times },
+        series: [{ data: yields }]
+      })
+
+      // 标注 95% 阈值线
+      trendInstance.setOption({
+        visualMap: {
+          show: false,
+          pieces: [{
+            gt: 95,
+            lt: 100.1,
+            color: '#2ECC71'
+          }, {
+            gt: -1,
+            lt: 95,
+            color: '#E74C3C'
+          }]
+        },
+        markLine: {
+          data: [{
+            yAxis: 95,
+            label: { formatter: '95%', color: '#F1C40F' }
+          }]
+        }
+      })
+    }
+  } catch (err) {
+    console.error('Failed to fetch trend data:', err)
+  }
+}
+
+// 初始化帕累托图
+const initParetoChart = () => {
+  const chart = echarts.init(paretoChart.value, null, { renderer: 'canvas' })
   const option = {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis' },
-    grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+    tooltip: { trigger: 'item', backgroundColor: 'rgba(0,0,0,0.8)' },
+    grid: { left: '3%', right: '4%', bottom: '3%', top: '15%', containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: [],
+      axisLine: { lineStyle: { color: '#888' } },
+      axisLabel: { color: '#aaa', rotate: 30 }
+    },
+    yAxis: [
+      {
+        type: 'value',
+        name: '不良数',
+        axisLine: { lineStyle: { color: '#888' } },
+        axisLabel: { color: '#aaa' },
+        splitLine: { lineStyle: { color: '#333' } }
+      },
+      {
+        type: 'value',
+        name: '累积%',
+        axisLine: { lineStyle: { color: '#888' } },
+        axisLabel: { color: '#aaa', formatter: '{value}%' },
+        splitLine: { show: false }
+      }
+    ],
+    series: [
+      {
+        name: '不良数',
+        type: 'bar',
+        data: [],
+        itemStyle: {
+          color: function(params) {
+            const colors = ['#E74C3C', '#E67E22', '#F39C12', '#F1C40F', '#95A5A6',
+                           '#8E44AD', '#3498DB', '#1ABC9C']
+            return colors[params.dataIndex % colors.length]
+          }
+        }
+      },
+      {
+        name: '累积百分比',
+        type: 'line',
+        yAxisIndex: 1,
+        data: [],
+        lineStyle: { color: '#F1C40F', width: 2 },
+        itemStyle: { color: '#F1C40F' },
+        symbol: 'circle',
+        symbolSize: 8
+      }
+    ]
+  }
+  chart.setOption(option)
+  return chart
+}
+
+// 初始化趋势图
+const initTrendChart = () => {
+  const chart = echarts.init(trendChart.value, null, { renderer: 'canvas' })
+  const option = {
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis', backgroundColor: 'rgba(0,0,0,0.8)' },
+    grid: { left: '3%', right: '4%', bottom: '3%', top: '10%', containLabel: true },
     xAxis: {
       type: 'category',
       data: [],
@@ -140,113 +327,80 @@ const initYieldChart = () => {
   return chart
 }
 
-// 初始化帕累托图
-const initParetoChart = () => {
-  const chart = echarts.init(paretoChart.value)
-  const option = {
-    backgroundColor: 'transparent',
-    tooltip: { trigger: 'item' },
-    grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
-    xAxis: {
-      type: 'category',
-      data: [],
-      axisLine: { lineStyle: { color: '#888' } },
-      axisLabel: { color: '#aaa', rotate: 30 }
-    },
-    yAxis: {
-      type: 'value',
-      axisLine: { lineStyle: { color: '#888' } },
-      axisLabel: { color: '#aaa' },
-      splitLine: { lineStyle: { color: '#333' } }
-    },
-    series: [{
-      name: '不良数',
-      type: 'bar',
-      data: [],
-      itemStyle: {
-        color: function(params) {
-          const colors = ['#E74C3C', '#E67E22', '#F39C12', '#F1C40F', '#95A5A6']
-          return colors[params.dataIndex % colors.length]
-        }
-      }
-    }]
-  }
-  chart.setOption(option)
-  return chart
-}
-
-// 模拟数据生成
-const generateMockData = () => {
-  const defectTypes = ['裂纹', '缺口', '破损', '氧化', '尺寸超差', '颜色异常', '电极缺陷', '脏污']
-  const operators = ['张三', '李四', '王五']
-  const stations = ['外观检 1号机', '外观检 2号机', '外观检 3号机']
-
-  // 添加一条记录
+// WebSocket 消息处理
+const handleWebSocketMessage = (message) => {
+  const data = JSON.parse(message)
+  
+  // 更新滚动列表
   const now = new Date()
   const time = now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-  const isOk = Math.random() > 0.3
-
+  
   scrollList.value.unshift({
     time,
-    operator: operators[Math.floor(Math.random() * operators.length)],
-    station: stations[Math.floor(Math.random() * stations.length)],
-    result: isOk ? 'OK' : 'NG',
-    batch: 'B' + String(Math.floor(Math.random() * 1000)).padStart(3, '0'),
-    defect: isOk ? '' : defectTypes[Math.floor(Math.random() * defectTypes.length)]
+    station: data.station_name || data.station_code || '-',
+    operator: data.operator_name || '-',
+    result: data.defect_type_id ? 'NG' : 'OK',
+    defect: data.defect_name || ''
   })
-
+  
   // 保持最多 50 条
   if (scrollList.value.length > 50) scrollList.value.pop()
+  
+  // 更新 KPI
+  total.value = data.total ?? total.value
+  ok.value = data.ok ?? ok.value
+  ng.value = data.ng ?? ng.value
+  yieldRate.value = data.yield_rate ?? yieldRate.value
 }
 
-// 更新图表数据
-const updateCharts = () => {
-  // 良率趋势图 - 模拟 20 个点
-  const labels = Array.from({ length: 20 }, (_, i) => `${i * 3}s`)
-  const data = Array.from({ length: 20 }, () => 85 + Math.random() * 12)
-  const yieldChartInstance = echarts.getInstanceByDom(yieldChart.value)
-  if (yieldChartInstance) {
-    yieldChartInstance.setOption({
-      xAxis: { data: labels },
-      series: [{ data }]
-    })
+// 连接 WebSocket
+const connectWebSocket = () => {
+  const wsUrl = `ws://${window.location.host}/ws/dashboard`
+  ws = new WebSocket(wsUrl)
+  
+  ws.onopen = () => {
+    console.log('WebSocket connected')
   }
-
-  // 帕累托图
-  const defectTypes = ['裂纹', '缺口', '破损', '氧化', '尺寸超差', '颜色异常', '电极缺陷', '脏污']
-  const paretoData = defectTypes.map(() => Math.floor(Math.random() * 10))
-  const paretoChartInstance = echarts.getInstanceByDom(paretoChart.value)
-  if (paretoChartInstance) {
-    paretoChartInstance.setOption({
-      xAxis: { data: defectTypes },
-      series: [{ data: paretoData }]
-    })
+  
+  ws.onmessage = (event) => {
+    handleWebSocketMessage(event.data)
+  }
+  
+  ws.onclose = () => {
+    console.log('WebSocket disconnected, reconnecting in 5s...')
+    setTimeout(connectWebSocket, 5000)
+  }
+  
+  ws.onerror = (err) => {
+    console.error('WebSocket error:', err)
   }
 }
 
 onMounted(() => {
   updateClock()
   setInterval(updateClock, 1000)
-
-  fetchStats()
-  setInterval(fetchStats, 10000)
-
+  
   // 初始化图表
-  initYieldChart()
-  initParetoChart()
-
-  // 生成初始滚动数据
-  for (let i = 0; i < 10; i++) generateMockData()
-
-  // 定时生成新记录
-  setInterval(() => {
-    generateMockData()
-    updateCharts()
-  }, 3000)
+  paretoInstance = initParetoChart()
+  trendInstance = initTrendChart()
+  
+  // 获取真实数据
+  fetchStats()
+  fetchParetoData()
+  fetchTrendData()
+  
+  // 定时刷新
+  statsTimer = setInterval(fetchStats, 10000)
+  trendTimer = setInterval(fetchTrendData, 15000)
+  
+  // 连接 WebSocket 实时推送
+  connectWebSocket()
 })
 
 onUnmounted(() => {
-  clearInterval(timer)
+  clearInterval(statsTimer)
+  clearInterval(trendTimer)
+  if (ws) ws.close()
 })
 </script>
 
@@ -296,10 +450,6 @@ onUnmounted(() => {
   text-align: center;
   border: 1px solid rgba(255,255,255,0.1);
   transition: all 0.3s;
-}
-
-.kpi-card.yield-warn {
-  animation: blink 1s infinite;
 }
 
 .kpi-card.kpi-ok {
@@ -360,6 +510,7 @@ onUnmounted(() => {
 
 .chart-box {
   width: 100%;
+  height: 350px;
 }
 
 .scroll-section {
@@ -395,11 +546,5 @@ onUnmounted(() => {
 .station { color: #aaa; min-width: 100px; }
 .result.ok { color: #2ECC71; font-weight: 600; }
 .result.ng { color: #E74C3C; font-weight: 600; }
-.batch { color: #ccc; min-width: 80px; }
 .defect { color: #F39C12; }
-
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.6; }
-}
 </style>
